@@ -1,0 +1,276 @@
+==================================================================
+PANDUAN DEMO - FRESHROUTE
+Sistem Informasi Terdistribusi untuk Manajemen Stok Komoditas Pertanian
+==================================================================
+
+ARSITEKTUR SISTEM
+------------------------------------------------------------------
+- 1 Server Pusat (Koordinator)  : postgres-pusat (port 5433)
+- 5 Server Wilayah (Node Lokal) :
+    Jawa      : postgres-jawa      (port 5434)
+    Sumatera  : postgres-sumatera  (port 5435)
+    Kalimantan: postgres-kalimantan(port 5436)
+    Sulawesi  : postgres-sulawesi  (port 5437)
+    Papua     : postgres-papua     (port 5438)
+- Redis Cache (port 6379)
+- Nginx Load Balancer (port 8080)
+
+- Network: freshroute-net (bridge)
+
+
+SEBELUM HARI-H (H-1)
+------------------------------------------------------------------
+1. Pastikan Docker Desktop / Docker Engine jalan.
+2. chmod +x scripts/*.sh   (biar semua script bisa dieksekusi)
+3. Jalankan gladi bersih sekali pakai reset_env.sh:
+        bash scripts/reset_env.sh
+4. Setup FDW (WAJIB, sekali saja setelah container hidup):
+        docker exec -i postgres-pusat psql -U admin -d freshroute_pusat < sql/fdw/setup_fdw.sql
+5. (Opsional) Isi data dummy tambahan (50 petani, 75+ panen, dll):
+        bash scripts/seed_dummy_data.sh
+6. Coba jalankan ke-4 demo di bawah SEKALI dari awal sampai akhir,
+   biar hafal urutan dan ga kaget pas hari-H.
+
+
+PERSIAPAN DI HARI-H (sebelum audiens masuk)
+------------------------------------------------------------------
+    bash scripts/reset_env.sh
+    docker exec -i postgres-pusat psql -U admin -d freshroute_pusat < sql/fdw/setup_fdw.sql
+    bash scripts/seed_dummy_data.sh
+    docker compose ps      <- pastikan ke-7 container "healthy" (6 PG + 1 Redis)
+
+
+==================================================================
+BAGIAN ARSITEKTUR (sebelum masuk demo)
+==================================================================
+Tunjukkan:
+    docker compose ps
+Jelaskan:
+  "FreshRoute memiliki 1 Server Pusat sebagai koordinator dan 5 Server
+   Wilayah (Jawa, Sumatera, Kalimantan, Sulawesi, Papua) sebagai node
+   lokal. Data stok komoditas terfragmentasi horizontal berdasarkan
+   wilayah. Semua terhubung via network Docker yang merepresentasikan
+   jaringan antar node di Indonesia."
+
+
+==================================================================
+DEMO 1 - FRAGMENTASI HORIZONTAL / ISOLASI DATA
+==================================================================
+Narasi pembuka:
+    "Data komoditas pertanian FreshRoute tidak disimpan terpusat,
+    tapi terpecah fisik per wilayah. Saya akan buktikan Server Sumatera
+    sama sekali tidak bisa mengakses data stok milik Jawa."
+
+Jalankan:
+    bash scripts/demo_1_fragmentasi.sh
+
+Yang terjadi:
+  - Query stok di Jawa -> muncul 9 data komoditas (beras, cabai, tebu, dll)
+  - Query stok di Sumatera -> muncul 8 data BEDA (sawit, karet, kopi robusta, dll)
+  - Query petani Jawa dari container Sumatera -> HASIL KOSONG
+
+Poin yang disampaikan ke dosen:
+  "Isolasi ini bukan cuma dibatasi di level aplikasi, tapi data-nya
+  memang secara fisik tidak ada di database Sumatera (REQ-F-05, REQ-NF-12).
+  Setiap wilayah otonom mengelola data komoditasnya sendiri."
+
+
+==================================================================
+DEMO 2 - OTONOMI LOKAL (Catat panen tetap jalan walau Pusat mati)
+==================================================================
+Narasi pembuka:
+    "Sekarang saya matikan Server Pusat sepenuhnya, dan buktikan
+    petani tetap bisa mencatat hasil panen di wilayahnya."
+
+Jalankan:
+    bash scripts/demo_2_otonomi.sh
+
+Yang terjadi:
+  - Container postgres-pusat dimatikan (docker stop)
+  - INSERT panen baru langsung ke Server Jawa -> BERHASIL
+  - UPDATE stok lokal juga berhasil
+  - Query panen terbaru menampilkan record yang baru saja masuk
+
+Poin yang disampaikan ke dosen:
+  "Pencatatan panen dan stok dirancang otonom secara lokal, tidak butuh
+  koneksi ke Server Pusat sama sekali. Beda dengan transfer antar wilayah
+  yang akan saya tunjukkan berikutnya."
+
+CATATAN PENTING: Server Pusat SENGAJA dibiarkan mati setelah demo ini,
+lanjut langsung ke Demo 3 tanpa menyalakannya dulu.
+
+
+==================================================================
+DEMO 3 - DISTRIBUTED TRANSACTION (2PC) untuk Transfer Antar Wilayah
+==================================================================
+Narasi pembuka:
+    "Tadi panen tetap jalan walau Pusat mati. Sekarang saya coba
+    transfer stok beras dari Jawa ke Papua - lihat apa yang terjadi."
+
+--- Percobaan 1: GAGAL (Pusat masih mati dari Demo 2) ---
+Jalankan:
+    bash scripts/demo_3_distributed_transaction.sh 1 5000 1 5
+
+Yang terjadi:
+  - Script mengecek koneksi ke Server Pusat -> GAGAL/timeout
+  - Tidak ada perubahan stok di Jawa maupun Papua (rollback atomik)
+  - Muncul pesan error yang akan ditampilkan ke admin
+
+Poin yang disampaikan ke dosen:
+  "Berbeda dari panen, transfer antar wilayah BY DESIGN butuh koneksi
+  aktif ke Server Pusat karena harus mereplikasi perubahan secara sinkron
+  demi integritas data stok nasional (REQ-F-15, REQ-EH-01). Tidak ada
+  stok yang berkurang di Jawa tanpa bertambah di Papua."
+
+--- Nyalakan Server Pusat ---
+Jalankan:
+    bash scripts/start_pusat.sh
+
+--- Percobaan 2: BERHASIL ---
+Jalankan:
+    bash scripts/demo_3_distributed_transaction.sh 1 5000 1 5
+
+Yang terjadi:
+  - Koneksi ke Pusat terjangkau
+  - UPDATE stok di Jawa (berkurang 5000 kg)
+  - UPDATE stok di Papua (bertambah 5000 kg)
+  - INSERT log transfer di Server Pusat
+  - Tampilkan bukti data konsisten di KEDUA node
+
+Bonus - verifikasi data konsisten:
+    docker exec -e PGPASSWORD=admin123 postgres-jawa psql -U admin -d freshroute_jawa -c "SELECT komoditas_id, jumlah FROM stok WHERE komoditas_id=1;"
+    docker exec -e PGPASSWORD=admin123 postgres-papua psql -U admin -d freshroute_papua -c "SELECT komoditas_id, jumlah FROM stok WHERE komoditas_id=1;"
+    docker exec -e PGPASSWORD=admin123 postgres-pusat psql -U admin -d freshroute_pusat -c "SELECT * FROM transfer_log ORDER BY id DESC LIMIT 1;"
+
+
+==================================================================
+DEMO 4 - DASHBOARD ANALITIK VIA FDW
+==================================================================
+Narasi pembuka:
+    "Meskipun data terpisah fisik di 6 server berbeda, Admin Pusat
+    tetap bisa melihat gambaran utuh lewat distributed query
+    menggunakan PostgreSQL Foreign Data Wrapper."
+
+Jalankan:
+    bash scripts/demo_4_fdw.sh
+
+Yang terjadi:
+  - Query dari Server Pusat langsung menarik data live dari 5 wilayah
+  - Muncul rekap jumlah stok per wilayah
+  - Muncul stok beras spesifik di seluruh wilayah
+  - Muncul jumlah petani per wilayah
+  - Muncul total panen per komoditas lintas wilayah (top 10)
+
+Poin yang disampaikan ke dosen:
+  "Ini yang disebut distributed query - Admin Pusat tidak perlu login
+  manual ke tiap server wilayah satu-satu, FDW yang menjembataninya (REQ-F-26)."
+
+
+==================================================================
+DEMO BONUS - JAWABAN UNTUK PERTANYAAN "BOTTLENECK" DI SESI TANYA JAWAB
+==================================================================
+Dua demo ini TIDAK WAJIB masuk alur utama presentasi. Simpan sebagai
+"amunisi" kalau dosen atau audiens nanya soal performa/skalabilitas.
+
+--- Kalau ditanya: "Gimana kalau banyak admin cek stok nasional bersamaan?" ---
+Jalankan:
+    bash scripts/demo_5_redis_cache.sh
+
+Yang terjadi:
+  - Hasil ringkasan stok dihitung sekali dari database
+  - Disimpan ke Redis dengan masa berlaku (TTL) 30 detik
+  - Query berikutnya diambil dari Redis, bukan hantam database lagi
+
+Jawaban ke dosen:
+  "Query ringkasan stok di-cache di Redis selama 30 detik (REQ-NF-03).
+  Jadi walau puluhan admin cek data bersamaan pas musim panen raya,
+  yang kena beban cuma Redis, bukan database utama."
+
+
+--- Kalau ditanya: "Gimana kalau satu server aplikasi down/kebanjiran request?" ---
+Jalankan:
+    bash scripts/demo_6_load_balancing.sh
+
+Yang terjadi:
+  - 6 request ke Nginx bergantian dijawab APP INSTANCE 1 dan 2 (round-robin)
+  - Setelah salah satu instance dimatikan, semua request otomatis
+    dialihkan ke instance yang masih hidup, sistem tetap jalan
+
+Jawaban ke dosen:
+  "Di depan layer aplikasi ada Nginx sebagai load balancer. Kalau satu
+  instance down atau kelebihan beban, trafik otomatis dialihkan ke
+  instance lain, jadi tidak ada single point of failure di layer aplikasi."
+
+CATATAN: Redis dan Nginx di sini murni untuk menjawab pertanyaan performa/
+availability layer aplikasi - TIDAK terhubung langsung ke logika 2PC atau
+fragmentasi di Demo 1-4. Kalau ditanya kenapa dipisah, jawabannya: cache
+dan load balancing itu concern di layer aplikasi, sedangkan fragmentasi
+dan 2PC itu concern di layer database - dua hal yang independen.
+
+
+==================================================================
+KALAU ADA YANG ERROR SAAT DEMO LIVE
+==================================================================
+- "connection refused" ke node wilayah saat FDW  -> pastikan container wilayah
+  hidup, cek: docker compose ps
+- Demo 3 gagal terus padahal Pusat sudah nyala -> cek:
+      docker exec postgres-pusat pg_isready -U admin -d freshroute_pusat
+- Mau ulang dari nol di tengah acara -> bash scripts/reset_env.sh
+  (lalu jangan lupa setup FDW lagi)
+
+
+==================================================================
+KREDENSIAL (untuk akses manual kalau perlu)
+==================================================================
+  User     : admin
+  Password : admin123
+  Pusat    : localhost:5433 / db freshroute_pusat
+  Jawa     : localhost:5434 / db freshroute_jawa
+  Sumatera : localhost:5435 / db freshroute_sumatera
+  Kalimantan: localhost:5436 / db freshroute_kalimantan
+  Sulawesi : localhost:5437 / db freshroute_sulawesi
+  Papua    : localhost:5438 / db freshroute_papua
+  Redis    : localhost:6379 (no password)
+  Nginx LB : localhost:8080
+
+
+
+==================================================================
+TEST SUITE
+==================================================================
+Jalankan semua test untuk verifikasi sistem:
+
+    bash tests/run_all.sh
+
+Atau per-test suite:
+    bash tests/test_infrastructure.sh      # Container health
+    bash tests/test_data.sh                # Data & schema integrity
+    bash tests/test_fdw.sh                 # FDW distributed queries
+    bash tests/test_2pc.sh                 # 2PC & otonomi lokal
+
+Test akan mengecek:
+  - Semua 6 container PostgreSQL hidup + Redis
+  - Jumlah komoditas (15), wilayah (5), petani (22)
+  - Fragmentasi data antar wilayah
+  - FDW views (stok_all_wilayah, petani_all_wilayah, panen_all_wilayah)
+  - 2PC: konsistensi data setelah transfer
+  - Otonomi: panen tetap jalan walau Pusat mati
+
+
+==================================================================
+STRUKTUR DATABASE
+==================================================================
+
+Server Pusat (freshroute_pusat):
+  - komoditas       : Master data komoditas pertanian (15 jenis)
+  - wilayah         : Master data wilayah (5 region)
+  - stok_replika    : Replika stok dari seluruh wilayah (via 2PC)
+  - harga_patokan   : Harga patokan nasional per komoditas
+  - transfer_log    : Log distribusi antar wilayah
+
+Server Wilayah (freshroute_jawa, dll):
+  - petani          : Data petani di wilayah tersebut
+  - komoditas       : Mirror komoditas yang relevan
+  - stok            : Stok lokal komoditas (is_replicated flag)
+  - panen           : Catatan hasil panen
+  - pengiriman      : Pengiriman komoditas ke luar wilayah

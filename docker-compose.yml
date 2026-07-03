@@ -1,0 +1,198 @@
+# FreshRoute - Demo Environment
+# Sistem Informasi Terdistribusi untuk Manajemen Stok Komoditas Pertanian
+# 1 Server Pusat (koordinator) + 5 Server Wilayah (node lokal)
+# Semua node terhubung dalam satu network agar bisa saling akses (FDW & 2PC)
+
+services:
+  # ======================== NODE POSTGRES ========================
+
+  postgres-pusat:
+    image: postgres:15
+    container_name: postgres-pusat
+    hostname: postgres-pusat
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: freshroute_pusat
+    ports:
+      - "5433:5432"
+    volumes:
+      - pusat_data:/var/lib/postgresql/data
+      - ./config/postgres/pusat/init:/docker-entrypoint-initdb.d
+    networks:
+      - freshroute-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d freshroute_pusat"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  postgres-jawa:
+    image: postgres:15
+    container_name: postgres-jawa
+    hostname: postgres-jawa
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: freshroute_jawa
+    ports:
+      - "5434:5432"
+    volumes:
+      - jawa_data:/var/lib/postgresql/data
+      - ./config/postgres/jawa/init:/docker-entrypoint-initdb.d
+    networks:
+      - freshroute-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d freshroute_jawa"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  postgres-sumatera:
+    image: postgres:15
+    container_name: postgres-sumatera
+    hostname: postgres-sumatera
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: freshroute_sumatera
+    ports:
+      - "5435:5432"
+    volumes:
+      - sumatera_data:/var/lib/postgresql/data
+      - ./config/postgres/sumatera/init:/docker-entrypoint-initdb.d
+    networks:
+      - freshroute-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d freshroute_sumatera"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  postgres-kalimantan:
+    image: postgres:15
+    container_name: postgres-kalimantan
+    hostname: postgres-kalimantan
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: freshroute_kalimantan
+    ports:
+      - "5436:5432"
+    volumes:
+      - kalimantan_data:/var/lib/postgresql/data
+      - ./config/postgres/kalimantan/init:/docker-entrypoint-initdb.d
+    networks:
+      - freshroute-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d freshroute_kalimantan"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  postgres-sulawesi:
+    image: postgres:15
+    container_name: postgres-sulawesi
+    hostname: postgres-sulawesi
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: freshroute_sulawesi
+    ports:
+      - "5437:5432"
+    volumes:
+      - sulawesi_data:/var/lib/postgresql/data
+      - ./config/postgres/sulawesi/init:/docker-entrypoint-initdb.d
+    networks:
+      - freshroute-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d freshroute_sulawesi"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  postgres-papua:
+    image: postgres:15
+    container_name: postgres-papua
+    hostname: postgres-papua
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: freshroute_papua
+    ports:
+      - "5438:5432"
+    volumes:
+      - papua_data:/var/lib/postgresql/data
+      - ./config/postgres/papua/init:/docker-entrypoint-initdb.d
+    networks:
+      - freshroute-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d freshroute_papua"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ======================== REDIS CACHE ========================
+  redis-cache:
+    image: redis:7-alpine
+    container_name: redis-cache
+    hostname: redis-cache
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    networks:
+      - freshroute-net
+
+  # ======================== NGINX LOAD BALANCER ========================
+  app1:
+    image: nginx:alpine
+    container_name: app1
+    hostname: app1
+    restart: unless-stopped
+    volumes:
+      - ./config/nginx/app1.html:/usr/share/nginx/html/index.html:ro
+    networks:
+      - freshroute-net
+
+  app2:
+    image: nginx:alpine
+    container_name: app2
+    hostname: app2
+    restart: unless-stopped
+    volumes:
+      - ./config/nginx/app2.html:/usr/share/nginx/html/index.html:ro
+    networks:
+      - freshroute-net
+
+  nginx-lb:
+    image: nginx:alpine
+    container_name: nginx-lb
+    hostname: nginx-lb
+    restart: unless-stopped
+    depends_on:
+      - app1
+      - app2
+    ports:
+      - "8080:80"
+    volumes:
+      - ./config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - freshroute-net
+
+networks:
+  freshroute-net:
+    driver: bridge
+
+volumes:
+  pusat_data:
+  jawa_data:
+  sumatera_data:
+  kalimantan_data:
+  sulawesi_data:
+  papua_data:
